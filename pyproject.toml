@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "verifactu"
+version = "0.1.0"
+description = "Python client for the verifactu.com API"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = []
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Documentation = "https://www.verifactu.com/api/"
+Contract = "https://github.com/verifactu/api"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/verifactu"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
