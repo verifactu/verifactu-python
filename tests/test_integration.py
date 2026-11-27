@@ -84,3 +84,21 @@ def test_full_flow():
     assert ei.value.errors
     with pytest.raises(verifactu.NotFoundError):
         c.get_record("rec_doesnotexist")
+
+
+def test_readme_quick_start_runs():
+    import re
+    readme = os.path.join(os.path.dirname(__file__), "..", "README.md")
+    with open(readme, encoding="utf-8") as f:
+        text = f.read()
+    blocks = re.findall(r"```python\n(.*?)```", text, re.S)
+    code = blocks[0].replace('verifactu.Client("vf_test_...")', "verifactu.Client(%r, base_url=%r)" % (KEY, BASE))
+    code = code.replace("89890001K", NIF)
+    # the bench shares one NIF with test_full_flow: keep the invoice number unique
+    code = code.replace("A-2026-0001", "README-" + uuid.uuid4().hex[:8])
+    assert "base_url" in code
+    ns = {}
+    exec(compile(code, "README.md", "exec"), ns)
+    assert ns["record"]["hash"] and ns["record"]["qr"]["url"]
+    for extra in blocks[1:]:  # the webhook sample must at least define and import cleanly
+        exec(compile(extra, "README.md", "exec"), {"verifactu": verifactu})

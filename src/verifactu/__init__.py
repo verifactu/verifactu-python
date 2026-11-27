@@ -4,9 +4,9 @@ from .errors import (
     APIError,
     AuthenticationError,
     ConflictError,
-    ConnectionError,
+    APIConnectionError,
     NotFoundError,
-    PermissionError,
+    PermissionDeniedError,
     RateLimitError,
     ServerError,
     SignatureError,
@@ -17,7 +17,7 @@ from .webhook import verify as verify_signature
 
 __all__ = [
     "Client", "Response", "__version__", "verify_signature",
-    "VerifactuError", "APIError", "AuthenticationError", "PermissionError", "NotFoundError",
-    "ConflictError", "ValidationError", "RateLimitError", "ServerError", "ConnectionError",
+    "VerifactuError", "APIError", "AuthenticationError", "PermissionDeniedError", "NotFoundError",
+    "ConflictError", "ValidationError", "RateLimitError", "ServerError", "APIConnectionError",
     "SignatureError",
 ]

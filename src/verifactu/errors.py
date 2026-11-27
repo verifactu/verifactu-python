@@ -6,7 +6,7 @@ class VerifactuError(Exception):
     """Base class of every error raised by this package."""
 
 
-class ConnectionError(VerifactuError):  # noqa: A001 - intentional, scoped to this package
+class APIConnectionError(VerifactuError):
     """The request failed at the network level after the last retry."""
 
 
@@ -46,7 +46,7 @@ class AuthenticationError(APIError):
     """401."""
 
 
-class PermissionError(APIError):  # noqa: A001
+class PermissionDeniedError(APIError):
     """403."""
 
 
@@ -89,7 +89,7 @@ def error_for(status, body, headers):
     cls = {
         400: ValidationError,
         401: AuthenticationError,
-        403: PermissionError,
+        403: PermissionDeniedError,
         404: NotFoundError,
         409: ConflictError,
         422: ValidationError,

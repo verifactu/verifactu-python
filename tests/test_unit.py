@@ -121,7 +121,7 @@ def test_headers_and_pass_through(stub):
 
 def test_api_key_from_env(monkeypatch):
     monkeypatch.setenv("VERIFACTU_API_KEY", "vf_test_env")
-    assert verifactu.Client().api_key == "vf_test_env"
+    assert verifactu.Client()._api_key == "vf_test_env"
     monkeypatch.delenv("VERIFACTU_API_KEY")
     with pytest.raises(verifactu.VerifactuError):
         verifactu.Client()
@@ -129,7 +129,7 @@ def test_api_key_from_env(monkeypatch):
 
 @pytest.mark.parametrize("status,cls", [
     (400, verifactu.ValidationError), (401, verifactu.AuthenticationError),
-    (403, verifactu.PermissionError), (404, verifactu.NotFoundError),
+    (403, verifactu.PermissionDeniedError), (404, verifactu.NotFoundError),
     (409, verifactu.ConflictError), (422, verifactu.ValidationError),
     (500, verifactu.ServerError), (418, verifactu.APIError),
 ])
@@ -210,7 +210,7 @@ def test_connection_error_is_retried_then_raised():
     c = verifactu.Client("k", base_url="http://127.0.0.1:1", max_retries=2)
     sleeps = []
     c._sleep = sleeps.append
-    with pytest.raises(verifactu.ConnectionError):
+    with pytest.raises(verifactu.APIConnectionError):
         c.get_issuer("iss_1")
     assert len(sleeps) == 2
 
@@ -235,3 +235,98 @@ def test_signature_rejects_missing_or_empty_secret():
     for secret in (None, "", b""):
         with pytest.raises(verifactu.SignatureError):
             verifactu.verify_signature(v["body"], v["header"], secret, now=v["t"])
+
+
+@pytest.mark.parametrize("bad", ["", ".", "..", None, 5])
+def test_bad_path_ids_rejected_before_any_request(stub, bad):
+    s = stub([])
+    c = client(s)
+    calls = [
+        lambda: c.get_issuer(bad), lambda: c.update_issuer(bad, {}),
+        lambda: c.create_records(bad, {}), lambda: c.list_records(bad),
+        lambda: c.get_record(bad), lambda: c.delete_webhook(bad),
+        lambda: c.list_deliveries(bad), lambda: c.redeliver(bad),
+    ]
+    for call in calls:
+        with pytest.raises(ValueError):
+            call()
+    assert s.requests == []
+
+
+def test_path_ids_percent_encoded_as_one_segment(stub):
+    s = stub([(200, {}, {}), (200, {}, {})])
+    c = client(s)
+    c.get_issuer("a/b c+d")
+    c.get_record("..x")
+    assert s.requests[0][1] == "/v1/issuers/a%2Fb%20c%2Bd"
+    assert s.requests[1][1] == "/v1/records/..x"
+
+
+def test_redirects_are_not_followed(stub):
+    target = stub([(200, {}, {"data": [], "next": None})])
+    s = stub([(301, {"Location": target.url + "/v1/issuers/iss_1/records"}, "")])
+    with pytest.raises(verifactu.APIError) as ei:
+        client(s).create_records("iss_1", {"records": []})
+    assert ei.value.status == 301
+    assert target.requests == [] and len(s.requests) == 1
+
+
+def test_repr_never_shows_the_key():
+    c = verifactu.Client("vf_test_SECRET", base_url="http://x")
+    assert "SECRET" not in repr(c) and "SECRET" not in str(c)
+
+
+def test_idempotency_in_progress_is_retried_with_same_key(stub):
+    inprog = dict(PROBLEM, status=409, code="vf.idempotency.in_progress")
+    s = stub([(409, {}, inprog), (201, {}, {"id": "iss_1"})])
+    c = client(s)
+    assert c.create_issuer({"nif": "1"}) == {"id": "iss_1"}
+    keys = [r[2]["Idempotency-Key"] for r in s.requests]
+    assert len(keys) == 2 and keys[0] == keys[1]
+    assert len(c.sleeps) == 1
+
+
+def test_other_409_is_not_retried(stub):
+    s = stub([(409, {}, dict(PROBLEM, status=409, code="vf.idempotency.key_reused"))])
+    with pytest.raises(verifactu.ConflictError):
+        client(s).create_issuer({"nif": "1"})
+    assert len(s.requests) == 1
+
+
+def test_in_progress_gives_up_after_max_retries(stub):
+    inprog = dict(PROBLEM, status=409, code="vf.idempotency.in_progress")
+    s = stub([(409, {}, inprog)] * 2)
+    with pytest.raises(verifactu.ConflictError):
+        client(s, max_retries=1).create_issuer({"nif": "1"})
+    assert len(s.requests) == 2
+
+
+def test_patch_is_retried_on_network_error():
+    c = verifactu.Client("k", base_url="http://127.0.0.1:1", max_retries=1)
+    c._sleep = lambda _s: None
+    with pytest.raises(verifactu.APIConnectionError):
+        c.update_issuer("iss_1", {})
+
+
+def test_signature_malformed_input_is_always_signature_error():
+    v = VECTOR
+    t = v["t"]
+    good = v["header"].split("v1=")[1]
+    for header in ["t=١٧,v1=" + "0" * 64, "t=%d,v1=é" % t, "t=%d,v1=zz" % t,
+                   "t=-5,v1=" + good, "t=%d,v1=%s" % (t, "é" * 64), None, b"t=1,v1=00"]:
+        with pytest.raises(verifactu.SignatureError):
+            verifactu.verify_signature(v["body"], header, v["secret"], now=t)
+    for secret in (5, object()):
+        with pytest.raises(verifactu.SignatureError):
+            verifactu.verify_signature(v["body"], v["header"], secret, now=t)
+
+
+def test_signature_accepts_bytes_secret():
+    v = VECTOR
+    assert verifactu.verify_signature(v["body"], v["header"], v["secret"].encode(), now=v["t"])
+
+
+def test_builtin_names_not_shadowed():
+    assert not hasattr(verifactu, "ConnectionError") and not hasattr(verifactu, "PermissionError")
+    assert issubclass(verifactu.APIConnectionError, verifactu.VerifactuError)
+    assert issubclass(verifactu.PermissionDeniedError, verifactu.APIError)

@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import re
 import time
 
 from .errors import SignatureError
@@ -14,12 +15,16 @@ def verify(body, header, secret, tolerance=300, now=None):
     Raises ``SignatureError`` if the header is malformed, no ``v1`` matches or
     the timestamp is more than ``tolerance`` seconds from ``now``.
     """
-    if not secret:
+    if isinstance(secret, str):
+        secret = secret.encode("utf-8")
+    if not isinstance(secret, (bytes, bytearray)) or not secret:
         raise SignatureError("webhook secret is missing or empty")
     raw = body.encode("utf-8") if isinstance(body, str) else bytes(body)
+    if not isinstance(header, str):
+        raise SignatureError("malformed signature header")
     t = None
     candidates = []
-    for part in (header or "").split(","):
+    for part in header.split(","):
         key, sep, value = part.strip().partition("=")
         if not sep:
             continue
@@ -29,14 +34,12 @@ def verify(body, header, secret, tolerance=300, now=None):
             candidates.append(value)
     if t is None or not candidates:
         raise SignatureError("malformed signature header")
-    try:
-        timestamp = int(t)
-    except ValueError:
+    if not re.fullmatch(r"[0-9]{1,15}", t):
         raise SignatureError("malformed signature header")
-    expected = hmac.new(
-        secret.encode("utf-8"), t.encode("ascii") + b"." + raw, hashlib.sha256
-    ).hexdigest()
-    if not any(hmac.compare_digest(expected, c) for c in candidates):
+    timestamp = int(t)
+    expected = hmac.new(bytes(secret), t.encode("ascii") + b"." + raw, hashlib.sha256).hexdigest()
+    candidates = [c for c in candidates if re.fullmatch(r"[0-9a-fA-F]{64}", c)]
+    if not any(hmac.compare_digest(expected, c.lower()) for c in candidates):
         raise SignatureError("signature mismatch")
     current = time.time() if now is None else now
     if abs(current - timestamp) > tolerance:

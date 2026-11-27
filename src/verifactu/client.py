@@ -10,13 +10,24 @@ import urllib.request
 import uuid
 
 from . import errors
-from .errors import APIError, ConnectionError, VerifactuError, error_for
+from .errors import APIConnectionError, APIError, ConflictError, VerifactuError, error_for
 
 __version__ = "0.1.0"
 
 DEFAULT_BASE_URL = "https://api.verifactu.com"
 RETRY_STATUSES = (429, 503)
+IN_PROGRESS_CODE = "vf.idempotency.in_progress"
 MAX_RETRY_AFTER = 60.0
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The API never redirects: a 3xx is an error, so the key cannot go to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 class Response:
@@ -39,14 +50,17 @@ class Client:
     """
 
     def __init__(self, api_key=None, base_url=None, timeout=30, max_retries=2):
-        self.api_key = api_key or os.environ.get("VERIFACTU_API_KEY")
-        if not self.api_key:
+        self._api_key = api_key or os.environ.get("VERIFACTU_API_KEY")
+        if not self._api_key:
             raise VerifactuError("no API key: pass api_key or set VERIFACTU_API_KEY")
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
         self.max_retries = max_retries
         self.last_response = None
         self._sleep = time.sleep
+
+    def __repr__(self):
+        return "<verifactu.Client base_url=%r>" % self.base_url
 
     # issuers
     def create_issuer(self, body, idempotency_key=None):
@@ -136,7 +150,7 @@ class Client:
         if query:
             url += "?" + urllib.parse.urlencode(query)
         headers = {
-            "Authorization": "Bearer " + self.api_key,
+            "Authorization": "Bearer " + self._api_key,
             "Accept": "application/json",
             "User-Agent": "verifactu-python/" + __version__,
         }
@@ -152,18 +166,22 @@ class Client:
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
             retry_after = None
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with _OPENER.open(req, timeout=self.timeout) as resp:
                     return self._finish(resp.status, _headers(resp.headers), resp.read())
             except urllib.error.HTTPError as e:
                 hdrs = _headers(e.headers)
                 raw = e.read().decode("utf-8", "replace")
                 self.last_response = Response(e.code, hdrs)
-                if e.code not in RETRY_STATUSES or attempt >= self.max_retries:
-                    raise error_for(e.code, raw, hdrs)
+                err = error_for(e.code, raw, hdrs)
+                retryable = e.code in RETRY_STATUSES or (
+                    isinstance(err, ConflictError) and err.code == IN_PROGRESS_CODE
+                )
+                if not retryable or attempt >= self.max_retries:
+                    raise err
                 retry_after = errors.parse_retry_after(hdrs.get("retry-after"))
             except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 if attempt >= self.max_retries:
-                    raise ConnectionError("%s %s failed: %s" % (method, url, e)) from e
+                    raise APIConnectionError("%s %s failed: %s" % (method, url, e)) from e
             self._sleep(_delay(attempt, retry_after))
             attempt += 1
 
@@ -178,7 +196,11 @@ class Client:
 
 
 def _p(value):
-    return urllib.parse.quote(str(value), safe="")
+    """Percent-encode an id as one path segment; reject ids that are unsafe or empty."""
+    s = value if isinstance(value, str) else None
+    if s is None or s in ("", ".", ".."):
+        raise ValueError("invalid id for a URL path: %r" % (value,))
+    return urllib.parse.quote(s, safe="")
 
 
 def _headers(msg):

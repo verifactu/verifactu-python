@@ -48,24 +48,31 @@ Methods: `create_issuer`, `list_issuers`, `get_issuer`, `update_issuer`, `create
 ### Verify a webhook
 
 ```python
-event = verifactu.verify_signature(
-    raw_body,                              # bytes or str, exactly as received
-    request.headers["Verifactu-Signature"],
-    "whsec_...",                           # the secret returned by create_webhook
-)  # raises verifactu.SignatureError; tolerance defaults to 300 s
+def handle(raw_body, signature_header, secret):
+    # raw_body: bytes or str, exactly as received; secret: returned by create_webhook
+    try:
+        return verifactu.verify_signature(raw_body, signature_header, secret)
+    except verifactu.SignatureError:
+        return None  # answer 400; tolerance defaults to 300 s
 ```
 
 ## Errors
 
 Non-2xx responses raise `verifactu.APIError` with `status`, `code`, `title`, `detail`,
 `errors`, `request_id`, `retry_after` and the raw `body`. Subclasses: `AuthenticationError` (401),
-`PermissionError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400, 422),
-`RateLimitError` (429), `ServerError` (5xx). `verifactu.ConnectionError` is raised when the network
-fails after the last retry. All derive from `verifactu.VerifactuError`.
+`PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400, 422),
+`RateLimitError` (429), `ServerError` (5xx). `verifactu.APIConnectionError` is raised when the network
+fails after the last retry. All derive from `verifactu.VerifactuError`. The two names differ from
+Python's built-in `ConnectionError` and `PermissionError` on purpose, so they never shadow them.
+Ids passed into a URL path (`get_issuer(id)` and the like) are percent-encoded; an empty id, `.`,
+`..` or a non-string raises `ValueError` before any request. Redirects are never followed, so a
+3xx raises `APIError` and the key never leaves the host you configured. `repr(client)` does not
+show the key.
 
 ## Retries and idempotency
 
-429, 503 and network failures are retried up to `max_retries` times (default 2), waiting
+429, 503, 409 `vf.idempotency.in_progress` (the first attempt with that key is still running) and
+network failures (any method, PATCH included) are retried up to `max_retries` times (default 2), waiting
 `Retry-After` (at most 60 s) or an exponential backoff with jitter. Other 4xx and 500 are never
 retried. Every POST sends an `Idempotency-Key`: yours (`idempotency_key=...`) or a UUID generated
 once per call and reused on every retry.
